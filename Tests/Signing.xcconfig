@@ -1,0 +1,8 @@
+// The signing settings of the test host app and the tests.
+//
+// The iOS Simulator does not need a team. To run on a device, make the file Tests/Local.xcconfig
+// with the line `DEVELOPMENT_TEAM = <your team ID>`. Git ignores that file.
+
+CODE_SIGN_STYLE = Automatic
+
+#include? "Local.xcconfig"

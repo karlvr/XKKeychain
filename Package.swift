@@ -1,25 +1,19 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.0
 import PackageDescription
 
 let package = Package(
     name: "XKKeychain",
     platforms: [
-        .iOS(.v12),
-        .tvOS(.v12),
+        .iOS(.v15),
+        .macOS(.v12),
+        .tvOS(.v15),
+        .watchOS(.v8),
         .visionOS(.v1)
     ],
     products: [
         .library(name: "XKKeychain", targets: ["XKKeychain"])
     ],
     targets: [
-        .target(
-            name: "XKKeychain",
-            path: "Pod/Classes",
-            exclude: [".gitkeep"],
-            publicHeadersPath: ".",
-            linkerSettings: [
-                .linkedFramework("Security")
-            ]
-        )
+        .target(name: "XKKeychain")
     ]
 )
