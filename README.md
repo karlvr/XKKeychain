@@ -1,13 +1,8 @@
 # XKKeychain
 
-<!-- [![CI Status](http://img.shields.io/travis/karlvr/XKKeychain.svg?style=flat)](https://travis-ci.org/karlvr/XKKeychain) -->
 [![Version](https://img.shields.io/cocoapods/v/XKKeychain.svg?style=flat)](http://cocoadocs.org/docsets/XKKeychain)
 [![License](https://img.shields.io/cocoapods/l/XKKeychain.svg?style=flat)](http://cocoadocs.org/docsets/XKKeychain)
 [![Platform](https://img.shields.io/cocoapods/p/XKKeychain.svg?style=flat)](http://cocoadocs.org/docsets/XKKeychain)
-
-## Usage
-
-To run the example project, clone the repo, and run `pod install` from the Example directory first.
 
 ## Requirements
 
