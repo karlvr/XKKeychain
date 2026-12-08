@@ -13,6 +13,9 @@ import Security
 /// even when you change the service, the account, the access group or the synchronization.
 /// To set how the keychain protects the item, give a `Protection` to `save(protection:authenticationContext:)`.
 ///
+/// Each operation has a synchronous version and an `async` version. A synchronous operation blocks its thread,
+/// and it can wait for the person to authenticate. Use the `async` version on the main actor.
+///
 /// On macOS, XKKeychain uses the data protection keychain, which works the same as the keychain on iOS.
 /// The app must have a keychain access group entitlement, for example from a signed app with a team.
 public struct GenericPasswordItem: Hashable, Sendable {
@@ -110,6 +113,63 @@ extension GenericPasswordItem {
         synchronization: SynchronizationFilter = .any,
         authenticationContext: AuthenticationContext? = nil
     ) throws -> GenericPasswordItem? {
+        try performFind(service: service, account: account, accessGroup: accessGroup, synchronization: synchronization, authenticationContext: authenticationContext)
+    }
+
+    /// Finds the item for a service and an account, and reads its secret, without blocking the caller.
+    /// See the synchronous version for the details.
+    ///
+    /// The caller keeps the authentication context, so it can use the context again for later operations.
+    public static func find(
+        service: String,
+        account: String,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> GenericPasswordItem? {
+        let context = WaitingCallerValue(value: authenticationContext)
+        return try await performInBackground {
+            try performFind(service: service, account: account, accessGroup: accessGroup, synchronization: synchronization, authenticationContext: context.value)
+        }
+    }
+
+    /// Finds all the items for a service, and reads their secrets.
+    ///
+    /// The result does not include the items that require authentication. To read such an item, use `find`.
+    /// When `accountPrefix` is not nil, the result contains only the items whose account starts with the prefix.
+    /// When `accessGroup` is nil, the search includes all the access groups of the app.
+    /// Returns the items in order of account, or an empty array when the keychain does not contain a matching item.
+    /// Throws a `KeychainError` when the keychain operation fails.
+    public static func findAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) throws -> [GenericPasswordItem] {
+        try performFindAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+    }
+
+    /// Finds all the items for a service, and reads their secrets, without blocking the caller.
+    /// See the synchronous version for the details.
+    public static func findAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) async throws -> [GenericPasswordItem] {
+        try await performInBackground {
+            try performFindAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+        }
+    }
+
+    private static func performFind(
+        service: String,
+        account: String,
+        accessGroup: String?,
+        synchronization: SynchronizationFilter,
+        authenticationContext: AuthenticationContext?
+    ) throws -> GenericPasswordItem? {
         var query = query(service: service, account: account, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
@@ -125,18 +185,11 @@ extension GenericPasswordItem {
         return GenericPasswordItem(attributes: attributes)
     }
 
-    /// Finds all the items for a service, and reads their secrets.
-    ///
-    /// The result does not include the items that require authentication. To read such an item, use `find`.
-    /// When `accountPrefix` is not nil, the result contains only the items whose account starts with the prefix.
-    /// When `accessGroup` is nil, the search includes all the access groups of the app.
-    /// Returns the items in order of account, or an empty array when the keychain does not contain a matching item.
-    /// Throws a `KeychainError` when the keychain operation fails.
-    public static func findAll(
+    private static func performFindAll(
         service: String,
-        accountPrefix: String? = nil,
-        accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        accountPrefix: String?,
+        accessGroup: String?,
+        synchronization: SynchronizationFilter
     ) throws -> [GenericPasswordItem] {
         var query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitAll
@@ -173,6 +226,71 @@ extension GenericPasswordItem {
     /// Give a context to set the reason that the system shows, or to use an earlier authentication.
     /// Throws a `KeychainError` when the keychain operation fails, or when the item is not valid.
     public mutating func save(protection: Protection? = nil, authenticationContext: AuthenticationContext? = nil) throws {
+        try performSave(protection: protection, authenticationContext: authenticationContext)
+    }
+
+    /// Saves the item to the keychain without blocking the caller. See the synchronous version for the details.
+    ///
+    /// The caller keeps the authentication context, so it can use the context again for later operations.
+    public mutating func save(
+        protection: Protection? = nil,
+        authenticationContext: AuthenticationContext? = nil,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws {
+        let context = WaitingCallerValue(value: authenticationContext)
+        let item = self
+        self = try await performInBackground {
+            var item = item
+            try item.performSave(protection: protection, authenticationContext: context.value)
+            return item
+        }
+    }
+
+    /// Deletes the item from the keychain.
+    ///
+    /// For an item that you found or saved, the delete removes that item from the keychain, even when you changed its identity.
+    /// For a new item, the delete removes the items with its service, account and synchronization.
+    /// When its `accessGroup` is nil, the delete includes all the access groups of the app.
+    /// The delete succeeds when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails.
+    public func delete() throws {
+        try SecItem.delete((storedIdentity ?? identity).query)
+    }
+
+    /// Deletes the item from the keychain without blocking the caller. See the synchronous version for the details.
+    public func delete() async throws {
+        let identity = storedIdentity ?? identity
+        try await performInBackground {
+            try SecItem.delete(identity.query)
+        }
+    }
+
+    /// Deletes all the items for a service, including the items that require authentication.
+    ///
+    /// When `accountPrefix` is not nil, the delete includes only the items whose account starts with the prefix.
+    /// When `accessGroup` is nil, the delete includes all the access groups of the app.
+    /// The delete succeeds when the keychain does not contain a matching item. Throws a `KeychainError` when the keychain operation fails.
+    public static func deleteAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) throws {
+        try performDeleteAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+    }
+
+    /// Deletes all the items for a service without blocking the caller. See the synchronous version for the details.
+    public static func deleteAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) async throws {
+        try await performInBackground {
+            try performDeleteAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+        }
+    }
+
+    private mutating func performSave(protection: Protection?, authenticationContext: AuthenticationContext?) throws {
         try validate(protection: protection)
         let contextAttributes = authenticationContext.queryAttributes
         let protectionAttributes = try protection?.attributes() ?? [:]
@@ -200,26 +318,11 @@ extension GenericPasswordItem {
         }
     }
 
-    /// Deletes the item from the keychain.
-    ///
-    /// For an item that you found or saved, the delete removes that item from the keychain, even when you changed its identity.
-    /// For a new item, the delete removes the items with its service, account and synchronization.
-    /// When its `accessGroup` is nil, the delete includes all the access groups of the app.
-    /// The delete succeeds when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails.
-    public func delete() throws {
-        try SecItem.delete((storedIdentity ?? identity).query)
-    }
-
-    /// Deletes all the items for a service, including the items that require authentication.
-    ///
-    /// When `accountPrefix` is not nil, the delete includes only the items whose account starts with the prefix.
-    /// When `accessGroup` is nil, the delete includes all the access groups of the app.
-    /// The delete succeeds when the keychain does not contain a matching item. Throws a `KeychainError` when the keychain operation fails.
-    public static func deleteAll(
+    private static func performDeleteAll(
         service: String,
-        accountPrefix: String? = nil,
-        accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        accountPrefix: String?,
+        accessGroup: String?,
+        synchronization: SynchronizationFilter
     ) throws {
         let query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         guard let accountPrefix else {
