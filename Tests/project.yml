@@ -28,6 +28,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.github.karlvr.XKKeychain.TestHost
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSFaceIDUsageDescription: The manual tests use Face ID to read protected keychain items.
   XKKeychainTests:
     type: bundle.unit-test
     platform: iOS

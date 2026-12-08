@@ -374,6 +374,7 @@ final class GenericPasswordItemTests {
     }
 
     // The iOS Simulator does not enforce authentication, so these tests check only that the keychain stores it.
+    // Use the manual test screen of the test host app on a device to check the prompts.
 
     @Test(arguments: Authentication.allCases)
     func storesItemThatRequiresAuthentication(_ authentication: Authentication) throws {
