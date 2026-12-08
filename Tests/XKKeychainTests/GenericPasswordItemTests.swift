@@ -16,15 +16,15 @@ final class GenericPasswordItemTests {
     }
 
     @discardableResult
-    private func savedItem(account: String, secret: String? = nil) throws -> GenericPasswordItem {
-        var item = GenericPasswordItem(service: service, account: account)
+    private func savedItem(account: String, secret: String? = nil, isSynchronizable: Bool = false) throws -> GenericPasswordItem {
+        var item = GenericPasswordItem(service: service, account: account, isSynchronizable: isSynchronizable)
         item.secret.string = secret
         try item.save()
         return item
     }
 
-    private func find(_ account: String) throws -> GenericPasswordItem? {
-        try GenericPasswordItem.find(service: service, account: account)
+    private func find(_ account: String, synchronization: SynchronizationFilter = .any) throws -> GenericPasswordItem? {
+        try GenericPasswordItem.find(service: service, account: account, synchronization: synchronization)
     }
 
     // MARK: - Single items
@@ -43,6 +43,7 @@ final class GenericPasswordItemTests {
         #expect(item.accessGroup != nil)
         #expect(item.creationDate != nil)
         #expect(item.modificationDate != nil)
+        #expect(!item.isSynchronizable)
     }
 
     @Test func saveSetsTheValuesThatTheKeychainStored() throws {
@@ -272,6 +273,76 @@ final class GenericPasswordItemTests {
         #expect(throws: KeychainError(status: errSecMissingEntitlement)) {
             try item.save()
         }
+    }
+
+    // MARK: - iCloud Keychain synchronization
+
+    @Test func storesSynchronizableItem() throws {
+        try savedItem(account: "Account", secret: "Synchronized", isSynchronizable: true)
+
+        #expect(try find("Account")?.isSynchronizable == true)
+        #expect(try find("Account", synchronization: .synchronizable)?.secret.string == "Synchronized")
+        #expect(try find("Account", synchronization: .notSynchronizable) == nil)
+    }
+
+    @Test func synchronizableAndNotSynchronizableItemsWithTheSameAccountAreDifferent() throws {
+        try savedItem(account: "Account", secret: "Local")
+        let synchronized = try savedItem(account: "Account", secret: "Synchronized", isSynchronizable: true)
+
+        #expect(try find("Account", synchronization: .notSynchronizable)?.secret.string == "Local")
+        #expect(try find("Account", synchronization: .synchronizable)?.secret.string == "Synchronized")
+        #expect(try GenericPasswordItem.findAll(service: service).count == 2)
+        #expect(try GenericPasswordItem.findAll(service: service, synchronization: .synchronizable).count == 1)
+
+        try synchronized.delete()
+
+        #expect(try find("Account", synchronization: .synchronizable) == nil)
+        #expect(try find("Account", synchronization: .notSynchronizable) != nil)
+    }
+
+    @Test func saveChangesTheSynchronizationOfAFoundItemInPlace() throws {
+        try savedItem(account: "Account", secret: "Secret string")
+
+        var item = try #require(try find("Account"))
+        item.isSynchronizable = true
+        try item.save()
+
+        #expect(try find("Account", synchronization: .notSynchronizable) == nil)
+        #expect(try find("Account", synchronization: .synchronizable)?.secret.string == "Secret string")
+    }
+
+    @Test func deleteAllIncludesSynchronizableItems() throws {
+        try savedItem(account: "Local")
+        try savedItem(account: "Synchronized", isSynchronizable: true)
+
+        try GenericPasswordItem.deleteAll(service: service)
+
+        #expect(try GenericPasswordItem.findAll(service: service).isEmpty)
+    }
+
+    @Test func saveThrowsForSynchronizableItemThatIsLimitedToThisDevice() {
+        var item = GenericPasswordItem(service: service, account: "Account", isSynchronizable: true)
+
+        let error = #expect(throws: KeychainError.self) {
+            try item.save(protection: Protection(accessibility: .afterFirstUnlockThisDeviceOnly))
+        }
+        #expect(error?.status == errSecParam)
+    }
+
+    @Test func saveThrowsWhenAFoundItemThatIsLimitedToThisDeviceStartsToSynchronize() throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        try item.save(protection: Protection(accessibility: .whenUnlockedThisDeviceOnly))
+
+        var stored = try #require(try find("Account"))
+        stored.isSynchronizable = true
+
+        let error = #expect(throws: KeychainError.self) {
+            try stored.save()
+        }
+        #expect(error?.status == errSecParam)
+
+        try stored.save(protection: Protection(accessibility: .whenUnlocked))
+        #expect(try find("Account", synchronization: .synchronizable) != nil)
     }
 
     // MARK: - Several items

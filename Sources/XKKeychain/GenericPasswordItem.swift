@@ -3,14 +3,14 @@ import Security
 
 /// A generic password item in the keychain (`kSecClassGenericPassword`).
 ///
-/// The service, the account and the access group together identify an item.
+/// The service, the account, the access group and the iCloud Keychain synchronization together identify an item.
 /// The service usually identifies your app or a third-party service. The account usually identifies the account
 /// on that service that the credentials are for.
 ///
-/// To read items, use `find(service:account:accessGroup:)` or `findAll(service:accountPrefix:accessGroup:)`.
-/// To add or change an item, set its properties and call `save()`.
+/// To read items, use `find(service:account:accessGroup:synchronization:)` or
+/// `findAll(service:accountPrefix:accessGroup:synchronization:)`. To add or change an item, set its properties and call `save()`.
 /// An item that you found or saved remembers which item it is in the keychain, so `save()` changes that item,
-/// even when you change the service, the account or the access group.
+/// even when you change the service, the account, the access group or the synchronization.
 /// To set how the keychain protects the item, give a `Protection` to `save(protection:)`.
 ///
 /// On macOS, XKKeychain uses the data protection keychain, which works the same as the keychain on iOS.
@@ -28,6 +28,10 @@ public struct GenericPasswordItem: Hashable, Sendable {
     /// The access group of the item (`kSecAttrAccessGroup`).
     /// When the value is nil, `save()` puts a new item in the default access group of the app.
     public var accessGroup: String?
+
+    /// True when the item synchronizes with iCloud Keychain to the other devices of the person (`kSecAttrSynchronizable`).
+    /// An item that synchronizes cannot have an accessibility that ends in `ThisDeviceOnly`.
+    public var isSynchronizable: Bool
 
     // MARK: - Values
 
@@ -75,15 +79,16 @@ public struct GenericPasswordItem: Hashable, Sendable {
     private var storedIdentity: ItemIdentity?
 
     /// Makes an item that is not in the keychain yet. To add it to the keychain, call `save()`.
-    public init(service: String, account: String, accessGroup: String? = nil) {
+    public init(service: String, account: String, accessGroup: String? = nil, isSynchronizable: Bool = false) {
         self.service = service
         self.account = account
         self.accessGroup = accessGroup
+        self.isSynchronizable = isSynchronizable
     }
 
     /// The identity of the item from its current properties.
     private var identity: ItemIdentity {
-        ItemIdentity(service: service, account: account, accessGroup: accessGroup)
+        ItemIdentity(service: service, account: account, accessGroup: accessGroup, isSynchronizable: isSynchronizable)
     }
 }
 
@@ -95,8 +100,13 @@ extension GenericPasswordItem {
     ///
     /// When `accessGroup` is nil, the search includes all the access groups of the app.
     /// Returns nil when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails.
-    public static func find(service: String, account: String, accessGroup: String? = nil) throws -> GenericPasswordItem? {
-        var query = query(service: service, account: account, accessGroup: accessGroup)
+    public static func find(
+        service: String,
+        account: String,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) throws -> GenericPasswordItem? {
+        var query = query(service: service, account: account, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
@@ -116,8 +126,13 @@ extension GenericPasswordItem {
     /// When `accessGroup` is nil, the search includes all the access groups of the app.
     /// Returns the items in order of account, or an empty array when the keychain does not contain a matching item.
     /// Throws a `KeychainError` when the keychain operation fails.
-    public static func findAll(service: String, accountPrefix: String? = nil, accessGroup: String? = nil) throws -> [GenericPasswordItem] {
-        var query = query(service: service, account: nil, accessGroup: accessGroup)
+    public static func findAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) throws -> [GenericPasswordItem] {
+        var query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
@@ -145,8 +160,9 @@ extension GenericPasswordItem {
     /// When `protection` is nil, the save does not write the protection: a new item gets the default of the keychain,
     /// which is `whenUnlocked`, and an item that is in the keychain keeps its protection.
     ///
-    /// Throws a `KeychainError` when the keychain operation fails.
+    /// Throws a `KeychainError` when the keychain operation fails, or when the item is not valid.
     public mutating func save(protection: Protection? = nil) throws {
+        try validate(protection: protection)
         let protectionAttributes = protection?.attributes() ?? [:]
 
         if let storedIdentity {
@@ -173,7 +189,7 @@ extension GenericPasswordItem {
     /// Deletes the item from the keychain.
     ///
     /// For an item that you found or saved, the delete removes that item from the keychain, even when you changed its identity.
-    /// For a new item, the delete removes the items with its service and account.
+    /// For a new item, the delete removes the items with its service, account and synchronization.
     /// When its `accessGroup` is nil, the delete includes all the access groups of the app.
     /// The delete succeeds when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails.
     public func delete() throws {
@@ -185,8 +201,13 @@ extension GenericPasswordItem {
     /// When `accountPrefix` is not nil, the delete includes only the items whose account starts with the prefix.
     /// When `accessGroup` is nil, the delete includes all the access groups of the app.
     /// The delete succeeds when the keychain does not contain a matching item. Throws a `KeychainError` when the keychain operation fails.
-    public static func deleteAll(service: String, accountPrefix: String? = nil, accessGroup: String? = nil) throws {
-        let query = query(service: service, account: nil, accessGroup: accessGroup)
+    public static func deleteAll(
+        service: String,
+        accountPrefix: String? = nil,
+        accessGroup: String? = nil,
+        synchronization: SynchronizationFilter = .any
+    ) throws {
+        let query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         guard let accountPrefix else {
             try SecItem.delete(query)
             return
@@ -203,6 +224,18 @@ extension GenericPasswordItem {
             }
         }
     }
+
+    /// Throws when the keychain does not allow the combination of the item and the protection that the save writes.
+    ///
+    /// When the protection is nil, the stored item keeps its protection.
+    private func validate(protection: Protection?) throws {
+        guard isSynchronizable else {
+            return
+        }
+        if (protection?.accessibility ?? accessibility)?.isThisDeviceOnly == true {
+            throw KeychainError(status: errSecParam, message: "An item that synchronizes with iCloud Keychain cannot have an accessibility that ends in ThisDeviceOnly.")
+        }
+    }
 }
 
 // MARK: - Keychain attributes
@@ -217,6 +250,7 @@ extension GenericPasswordItem {
         service = identity.service
         account = identity.account
         accessGroup = identity.accessGroup
+        isSynchronizable = identity.isSynchronizable
         secret = KeychainData(attributeValue: attributes[kSecValueData as String])
         generic = KeychainData(attributeValue: attributes[kSecAttrGeneric as String])
         accessibility = (attributes[kSecAttrAccessible as String] as? String).flatMap(Accessibility.init(securityValue:))
@@ -275,6 +309,9 @@ extension GenericPasswordItem {
             if let accessGroup, accessGroup != storedIdentity.accessGroup {
                 attributes[kSecAttrAccessGroup as String] = accessGroup
             }
+            if isSynchronizable != storedIdentity.isSynchronizable {
+                attributes[kSecAttrSynchronizable as String] = isSynchronizable
+            }
         }
         return attributes
     }
@@ -305,10 +342,11 @@ extension GenericPasswordItem {
 
     /// Makes a query for the generic password items of a service.
     /// A nil account or access group does not limit the query.
-    static func query(service: String, account: String?, accessGroup: String?) -> [String: Any] {
+    static func query(service: String, account: String?, accessGroup: String?, synchronization: SynchronizationFilter) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: synchronization.queryValue,
             kSecUseDataProtectionKeychain as String: true
         ]
         query[kSecAttrAccount as String] = account
@@ -347,22 +385,30 @@ struct ItemIdentity: Hashable, Sendable {
     var service: String
     var account: String
     var accessGroup: String?
+    var isSynchronizable: Bool
 
     /// Makes an identity from the attributes that the keychain returned.
     init(attributes: [String: Any]) {
         service = attributes[kSecAttrService as String] as? String ?? ""
         account = attributes[kSecAttrAccount as String] as? String ?? ""
         accessGroup = attributes[kSecAttrAccessGroup as String] as? String
+        isSynchronizable = (attributes[kSecAttrSynchronizable as String] as? NSNumber)?.boolValue ?? false
     }
 
-    init(service: String, account: String, accessGroup: String?) {
+    init(service: String, account: String, accessGroup: String?, isSynchronizable: Bool) {
         self.service = service
         self.account = account
         self.accessGroup = accessGroup
+        self.isSynchronizable = isSynchronizable
     }
 
     /// A query that matches the item. When the access group is nil, the query matches the item in all the access groups of the app.
     var query: [String: Any] {
-        GenericPasswordItem.query(service: service, account: account, accessGroup: accessGroup)
+        GenericPasswordItem.query(
+            service: service,
+            account: account,
+            accessGroup: accessGroup,
+            synchronization: isSynchronizable ? .synchronizable : .notSynchronizable
+        )
     }
 }

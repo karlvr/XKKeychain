@@ -34,6 +34,14 @@ public enum Accessibility: CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// True when the item cannot move to another device, in a backup or with iCloud Keychain.
+    var isThisDeviceOnly: Bool {
+        switch self {
+        case .whenUnlocked, .afterFirstUnlock: false
+        case .whenUnlockedThisDeviceOnly, .afterFirstUnlockThisDeviceOnly, .whenPasscodeSetThisDeviceOnly: true
+        }
+    }
+
     /// Makes the case for a `kSecAttrAccessible` value. Returns nil when the value does not match a case.
     init?(securityValue: String) {
         guard let match = Self.allCases.first(where: { $0.securityValue as String == securityValue }) else {

@@ -5,6 +5,8 @@ import Security
 /// Give the protection to `GenericPasswordItem.save(protection:)`. Define a protection once and use it for each save:
 ///
 ///     static let tokenProtection = Protection(accessibility: .afterFirstUnlockThisDeviceOnly)
+///
+/// An item that synchronizes with iCloud Keychain cannot have an accessibility that ends in `ThisDeviceOnly`.
 public struct Protection: Hashable, Sendable {
 
     /// When an app can read the item.
