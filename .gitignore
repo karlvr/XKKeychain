@@ -25,3 +25,9 @@ DerivedData
 # Swift Package Manager
 .build/
 .swiftpm/
+
+# The test project, which XcodeGen generates from Tests/project.yml
+Tests/XKKeychainTests.xcodeproj/
+
+# Local signing settings for running the tests on a device
+Tests/Local.xcconfig
