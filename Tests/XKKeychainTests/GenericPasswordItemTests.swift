@@ -329,6 +329,15 @@ final class GenericPasswordItemTests {
         #expect(error?.status == errSecParam)
     }
 
+    @Test func saveThrowsForSynchronizableItemThatRequiresAuthentication() {
+        var item = GenericPasswordItem(service: service, account: "Account", isSynchronizable: true)
+
+        let error = #expect(throws: KeychainError.self) {
+            try item.save(protection: Protection(authentication: .userPresence))
+        }
+        #expect(error?.status == errSecParam)
+    }
+
     @Test func saveThrowsWhenAFoundItemThatIsLimitedToThisDeviceStartsToSynchronize() throws {
         var item = GenericPasswordItem(service: service, account: "Account")
         try item.save(protection: Protection(accessibility: .whenUnlockedThisDeviceOnly))
@@ -343,6 +352,93 @@ final class GenericPasswordItemTests {
 
         try stored.save(protection: Protection(accessibility: .whenUnlocked))
         #expect(try find("Account", synchronization: .synchronizable) != nil)
+    }
+
+    // MARK: - Authentication
+
+    /// Returns true when the stored item has an access control with a constraint, such as an authentication.
+    /// The description format of an access control is not public API, so the tests use it only to check for a constraint ("od(").
+    private func storedItemHasAccessControlConstraint(account: String) throws -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true
+        ]
+        var result: AnyObject?
+        try #require(SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess)
+        let attributes = try #require(result as? [String: Any])
+        let accessControl = try #require(attributes[kSecAttrAccessControl as String])
+        return String(describing: accessControl).contains("od(")
+    }
+
+    // The iOS Simulator does not enforce authentication, so these tests check only that the keychain stores it.
+
+    @Test(arguments: Authentication.allCases)
+    func storesItemThatRequiresAuthentication(_ authentication: Authentication) throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        item.secret.string = "Protected"
+        try item.save(protection: Protection(accessibility: .whenUnlockedThisDeviceOnly, authentication: authentication))
+
+        #expect(try storedItemHasAccessControlConstraint(account: "Account"))
+        #expect(item.accessibility == .whenUnlockedThisDeviceOnly)
+        #expect(try find("Account")?.accessibility == .whenUnlockedThisDeviceOnly)
+    }
+
+    @Test func saveWithoutProtectionKeepsTheAuthenticationOfAFoundItem() throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        item.secret.string = "Protected"
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        var stored = try #require(try find("Account"))
+        stored.label = "New Label"
+        stored.secret.string = "New secret"
+        try stored.save()
+
+        #expect(try storedItemHasAccessControlConstraint(account: "Account"))
+    }
+
+    @Test func saveWithoutProtectionKeepsTheAuthenticationWhenTheItemSavesAgain() throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        try item.save(protection: Protection(authentication: .biometryCurrentSet))
+
+        item.secret.string = "New secret"
+        try item.save()
+
+        #expect(try storedItemHasAccessControlConstraint(account: "Account"))
+    }
+
+    @Test func saveOfNewItemWithoutProtectionKeepsTheAuthenticationOfTheStoredItem() throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        try savedItem(account: "Account", secret: "Replacement")
+
+        #expect(try storedItemHasAccessControlConstraint(account: "Account"))
+        #expect(try find("Account")?.secret.string == "Replacement")
+    }
+
+    @Test func saveWithProtectionAddsAuthenticationToAFoundItem() throws {
+        try savedItem(account: "Account", secret: "Secret string")
+        #expect(try !storedItemHasAccessControlConstraint(account: "Account"))
+
+        var stored = try #require(try find("Account"))
+        try stored.save(protection: Protection(accessibility: .whenUnlockedThisDeviceOnly, authentication: .biometryAny))
+
+        #expect(try storedItemHasAccessControlConstraint(account: "Account"))
+        #expect(try find("Account")?.secret.string == "Secret string")
+    }
+
+    @Test func saveWithProtectionWithoutAuthenticationRemovesTheAuthentication() throws {
+        var item = GenericPasswordItem(service: service, account: "Account")
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        var stored = try #require(try find("Account"))
+        try stored.save(protection: Protection(accessibility: .afterFirstUnlock))
+
+        #expect(try !storedItemHasAccessControlConstraint(account: "Account"))
+        #expect(try find("Account")?.accessibility == .afterFirstUnlock)
     }
 
     // MARK: - Several items

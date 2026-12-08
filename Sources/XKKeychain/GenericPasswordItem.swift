@@ -7,11 +7,11 @@ import Security
 /// The service usually identifies your app or a third-party service. The account usually identifies the account
 /// on that service that the credentials are for.
 ///
-/// To read items, use `find(service:account:accessGroup:synchronization:)` or
+/// To read items, use `find(service:account:accessGroup:synchronization:authenticationContext:)` or
 /// `findAll(service:accountPrefix:accessGroup:synchronization:)`. To add or change an item, set its properties and call `save()`.
 /// An item that you found or saved remembers which item it is in the keychain, so `save()` changes that item,
 /// even when you change the service, the account, the access group or the synchronization.
-/// To set how the keychain protects the item, give a `Protection` to `save(protection:)`.
+/// To set how the keychain protects the item, give a `Protection` to `save(protection:authenticationContext:)`.
 ///
 /// On macOS, XKKeychain uses the data protection keychain, which works the same as the keychain on iOS.
 /// The app must have a keychain access group entitlement, for example from a signed app with a team.
@@ -30,7 +30,7 @@ public struct GenericPasswordItem: Hashable, Sendable {
     public var accessGroup: String?
 
     /// True when the item synchronizes with iCloud Keychain to the other devices of the person (`kSecAttrSynchronizable`).
-    /// An item that synchronizes cannot have an accessibility that ends in `ThisDeviceOnly`.
+    /// An item that synchronizes cannot require authentication or have an accessibility that ends in `ThisDeviceOnly`.
     public var isSynchronizable: Bool
 
     // MARK: - Values
@@ -44,7 +44,7 @@ public struct GenericPasswordItem: Hashable, Sendable {
     // MARK: - Other attributes
 
     /// When an app can read the item, as the keychain stored it, or nil for an item that is not in the keychain.
-    /// To change the accessibility, give a `Protection` to `save(protection:)`.
+    /// To change the accessibility, give a `Protection` to `save(protection:authenticationContext:)`.
     public private(set) var accessibility: Accessibility?
 
     /// The user-visible label of the item (`kSecAttrLabel`).
@@ -98,18 +98,23 @@ extension GenericPasswordItem {
 
     /// Finds the item for a service and an account, and reads its secret.
     ///
+    /// When the item requires authentication, the system asks the person to authenticate, and this method waits.
+    /// Give a context to set the reason that the system shows, or to use an earlier authentication.
     /// When `accessGroup` is nil, the search includes all the access groups of the app.
-    /// Returns nil when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails.
+    /// Returns nil when the keychain does not contain the item. Throws a `KeychainError` when the keychain operation fails,
+    /// for example `errSecUserCanceled` when the person cancels the authentication.
     public static func find(
         service: String,
         account: String,
         accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil
     ) throws -> GenericPasswordItem? {
         var query = query(service: service, account: account, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
+        query.merge(authenticationContext.queryAttributes) { _, new in new }
 
         guard let result = try SecItem.copyMatching(query) else {
             return nil
@@ -122,6 +127,7 @@ extension GenericPasswordItem {
 
     /// Finds all the items for a service, and reads their secrets.
     ///
+    /// The result does not include the items that require authentication. To read such an item, use `find`.
     /// When `accountPrefix` is not nil, the result contains only the items whose account starts with the prefix.
     /// When `accessGroup` is nil, the search includes all the access groups of the app.
     /// Returns the items in order of account, or an empty array when the keychain does not contain a matching item.
@@ -136,6 +142,7 @@ extension GenericPasswordItem {
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
+        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
 
         var items = try matchingAttributes(query).map(GenericPasswordItem.init(attributes:))
         if let accountPrefix {
@@ -158,16 +165,22 @@ extension GenericPasswordItem {
     /// the save changes all of them.
     ///
     /// When `protection` is nil, the save does not write the protection: a new item gets the default of the keychain,
-    /// which is `whenUnlocked`, and an item that is in the keychain keeps its protection.
+    /// which is `whenUnlocked` without authentication, and an item that is in the keychain keeps its protection.
+    /// When `protection` is not nil, the save writes its accessibility and authentication together.
+    /// A protection without authentication removes the authentication from the stored item.
     ///
+    /// To change the secret of an item that requires authentication, the system can ask the person to authenticate.
+    /// Give a context to set the reason that the system shows, or to use an earlier authentication.
     /// Throws a `KeychainError` when the keychain operation fails, or when the item is not valid.
-    public mutating func save(protection: Protection? = nil) throws {
+    public mutating func save(protection: Protection? = nil, authenticationContext: AuthenticationContext? = nil) throws {
         try validate(protection: protection)
-        let protectionAttributes = protection?.attributes() ?? [:]
+        let contextAttributes = authenticationContext.queryAttributes
+        let protectionAttributes = try protection?.attributes() ?? [:]
 
         if let storedIdentity {
+            let query = storedIdentity.query.merging(contextAttributes) { _, new in new }
             let attributes = attributesToUpdate(comparedWith: storedIdentity).merging(protectionAttributes) { _, new in new }
-            if try SecItem.update(storedIdentity.query, attributes: attributes) {
+            if try SecItem.update(query, attributes: attributes) {
                 readStoredAttributes()
                 return
             }
@@ -180,8 +193,9 @@ extension GenericPasswordItem {
             applyStoredAttributes(attributes)
         case .duplicate:
             // The keychain contains an item with the same identity, so replace its values
+            let query = identity.query.merging(contextAttributes) { _, new in new }
             let attributes = attributesToUpdate(comparedWith: nil).merging(protectionAttributes) { _, new in new }
-            _ = try SecItem.update(identity.query, attributes: attributes)
+            _ = try SecItem.update(query, attributes: attributes)
             readStoredAttributes()
         }
     }
@@ -196,7 +210,7 @@ extension GenericPasswordItem {
         try SecItem.delete((storedIdentity ?? identity).query)
     }
 
-    /// Deletes all the items for a service.
+    /// Deletes all the items for a service, including the items that require authentication.
     ///
     /// When `accountPrefix` is not nil, the delete includes only the items whose account starts with the prefix.
     /// When `accessGroup` is nil, the delete includes all the access groups of the app.
@@ -213,7 +227,7 @@ extension GenericPasswordItem {
             return
         }
 
-        // Read only the attributes, because the delete does not need the secrets
+        // Read only the attributes, because the attributes of an item that requires authentication are readable without it
         var attributesQuery = query
         attributesQuery[kSecMatchLimit as String] = kSecMatchLimitAll
         attributesQuery[kSecReturnAttributes as String] = true
@@ -227,10 +241,14 @@ extension GenericPasswordItem {
 
     /// Throws when the keychain does not allow the combination of the item and the protection that the save writes.
     ///
-    /// When the protection is nil, the stored item keeps its protection.
+    /// When the protection is nil, the stored item keeps its protection. The keychain does not report the authentication
+    /// of the stored item, so only the keychain can check it.
     private func validate(protection: Protection?) throws {
         guard isSynchronizable else {
             return
+        }
+        if protection?.authentication != nil {
+            throw KeychainError(status: errSecParam, message: "An item that synchronizes with iCloud Keychain cannot require authentication.")
         }
         if (protection?.accessibility ?? accessibility)?.isThisDeviceOnly == true {
             throw KeychainError(status: errSecParam, message: "An item that synchronizes with iCloud Keychain cannot have an accessibility that ends in ThisDeviceOnly.")
