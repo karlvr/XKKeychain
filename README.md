@@ -230,7 +230,11 @@ Some behaviour of the keychain affects items that require authentication:
   When you save without a protection, the stored item keeps its authentication.
 * To remove the authentication from an item, save it with a protection that does not have an authentication,
   for example `Protection(accessibility: .whenUnlocked)`.
-* `findAll` does not include the items that require authentication. `deleteAll` includes them.
+* The keychain hides an item that requires authentication until the person authenticates.
+  Without an `LAContext`, `findAll` does not include such items, and `deleteAll` with an account prefix does not delete them.
+  To include them, give a context. The system then asks the person to authenticate.
+* To change any property of such an item, not only its secret, the person must authenticate.
+  The system asks once for each save. To delete the item, the person does not need to authenticate.
 * The iOS Simulator stores the authentication, but it does not enforce it. To check the prompts, use a device.
 
 ### Access groups
@@ -254,10 +258,19 @@ let items = try GenericPasswordItem.findAll(service: serviceName)
 let workItems = try GenericPasswordItem.findAll(service: serviceName, accountPrefix: "work-")
 ```
 
+The result does not include the items that require authentication. To include them, give an `LAContext`:
+
+```swift
+let context = LAContext()
+context.localizedReason = "Show your saved accounts"
+let allItems = try await GenericPasswordItem.findAll(service: serviceName, authenticationContext: context)
+```
+
 ### Deleting items
 
 You can delete one item, all the items for a service, or the items whose account name starts with a prefix.
 When the keychain does not contain a matching item, the delete succeeds.
+A delete with a prefix does not include the items that require authentication, unless you give an `LAContext`.
 
 ```swift
 try item.delete()

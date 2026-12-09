@@ -24,6 +24,7 @@ final class AsyncTests {
         let found = try #require(try await GenericPasswordItem.find(service: service, account: "Account", authenticationContext: context))
         #expect(found.secret.string == "Secret string")
         #expect(try await GenericPasswordItem.findAll(service: service).count == 1)
+        #expect(try await GenericPasswordItem.findAll(service: service, authenticationContext: context).first?.secret.string == "Secret string")
 
         var protected = found
         try await protected.save(protection: Protection(accessibility: .afterFirstUnlock), authenticationContext: context)
@@ -33,7 +34,7 @@ final class AsyncTests {
         #expect(try await GenericPasswordItem.find(service: service, account: "Account") == nil)
 
         try await item.save()
-        try await GenericPasswordItem.deleteAll(service: service, accountPrefix: "Acc")
+        try await GenericPasswordItem.deleteAll(service: service, accountPrefix: "Acc", authenticationContext: context)
         #expect(try await GenericPasswordItem.findAll(service: service).isEmpty)
     }
 }
