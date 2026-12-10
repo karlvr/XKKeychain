@@ -8,7 +8,8 @@ import Security
 /// on that service that the credentials are for.
 ///
 /// To read items, use `find(service:account:accessGroup:synchronization:authenticationContext:)` or
-/// `findAll(service:accountPrefix:accessGroup:synchronization:)`. To add or change an item, set its properties and call `save()`.
+/// `findAll(service:accountPrefix:accessGroup:synchronization:authenticationContext:)`.
+/// To add or change an item, set its properties and call `save()`.
 /// An item that you found or saved remembers which item it is in the keychain, so `save()` changes that item,
 /// even when you change the service, the account, the access group or the synchronization.
 /// To set how the keychain protects the item, give a `Protection` to `save(protection:authenticationContext:)`.
@@ -136,30 +137,52 @@ extension GenericPasswordItem {
 
     /// Finds all the items for a service, and reads their secrets.
     ///
-    /// The result does not include the items that require authentication. To read such an item, use `find`.
+    /// The keychain hides an item that requires authentication until the person authenticates. Without an authentication
+    /// context, the search does not ask the person to authenticate, and the result does not include such items.
+    /// With a context, the system asks the person to authenticate when a matching item requires it, and the result includes
+    /// such items.
     /// When `accountPrefix` is not nil, the result contains only the items whose account starts with the prefix.
     /// When `accessGroup` is nil, the search includes all the access groups of the app.
     /// Returns the items in order of account, or an empty array when the keychain does not contain a matching item.
-    /// Throws a `KeychainError` when the keychain operation fails.
+    /// Throws a `KeychainError` when the keychain operation fails, for example `errSecUserCanceled` when the person
+    /// cancels the authentication.
     public static func findAll(
         service: String,
         accountPrefix: String? = nil,
         accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil
     ) throws -> [GenericPasswordItem] {
-        try performFindAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+        try performFindAll(
+            service: service,
+            accountPrefix: accountPrefix,
+            accessGroup: accessGroup,
+            synchronization: synchronization,
+            authenticationContext: authenticationContext
+        )
     }
 
     /// Finds all the items for a service, and reads their secrets, without blocking the caller.
     /// See the synchronous version for the details.
+    ///
+    /// The caller keeps the authentication context, so it can use the context again for later operations.
     public static func findAll(
         service: String,
         accountPrefix: String? = nil,
         accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws -> [GenericPasswordItem] {
-        try await performInBackground {
-            try performFindAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+        let context = WaitingCallerValue(value: authenticationContext)
+        return try await performInBackground {
+            try performFindAll(
+                service: service,
+                accountPrefix: accountPrefix,
+                accessGroup: accessGroup,
+                synchronization: synchronization,
+                authenticationContext: context.value
+            )
         }
     }
 
@@ -189,13 +212,14 @@ extension GenericPasswordItem {
         service: String,
         accountPrefix: String?,
         accessGroup: String?,
-        synchronization: SynchronizationFilter
+        synchronization: SynchronizationFilter,
+        authenticationContext: AuthenticationContext?
     ) throws -> [GenericPasswordItem] {
         var query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
-        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
+        query.merge(authenticationContext.searchAttributes) { _, new in new }
 
         var items = try matchingAttributes(query).map(GenericPasswordItem.init(attributes:))
         if let accountPrefix {
@@ -222,8 +246,8 @@ extension GenericPasswordItem {
     /// When `protection` is not nil, the save writes its accessibility and authentication together.
     /// A protection without authentication removes the authentication from the stored item.
     ///
-    /// To change the secret of an item that requires authentication, the system can ask the person to authenticate.
-    /// Give a context to set the reason that the system shows, or to use an earlier authentication.
+    /// To change any property of an item that requires authentication, the system asks the person to authenticate,
+    /// once for the save. Give a context to set the reason that the system shows, or to use an earlier authentication.
     /// Throws a `KeychainError` when the keychain operation fails, or when the item is not valid.
     public mutating func save(protection: Protection? = nil, authenticationContext: AuthenticationContext? = nil) throws {
         try performSave(protection: protection, authenticationContext: authenticationContext)
@@ -264,42 +288,66 @@ extension GenericPasswordItem {
         }
     }
 
-    /// Deletes all the items for a service, including the items that require authentication.
+    /// Deletes all the items for a service.
     ///
-    /// When `accountPrefix` is not nil, the delete includes only the items whose account starts with the prefix.
+    /// Without an account prefix, the delete includes the items that require authentication, and the system does not ask
+    /// the person to authenticate. When `accountPrefix` is not nil, the delete includes only the items whose account starts
+    /// with the prefix. To match the prefix, the delete reads the accounts of the items, and the keychain hides an item that
+    /// requires authentication until the person authenticates. So without an authentication context, the delete does not
+    /// include such items. With a context, the system asks the person to authenticate when a matching item requires it.
     /// When `accessGroup` is nil, the delete includes all the access groups of the app.
-    /// The delete succeeds when the keychain does not contain a matching item. Throws a `KeychainError` when the keychain operation fails.
+    /// The delete succeeds when the keychain does not contain a matching item. Throws a `KeychainError` when the keychain
+    /// operation fails, for example `errSecUserCanceled` when the person cancels the authentication.
     public static func deleteAll(
         service: String,
         accountPrefix: String? = nil,
         accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil
     ) throws {
-        try performDeleteAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+        try performDeleteAll(
+            service: service,
+            accountPrefix: accountPrefix,
+            accessGroup: accessGroup,
+            synchronization: synchronization,
+            authenticationContext: authenticationContext
+        )
     }
 
     /// Deletes all the items for a service without blocking the caller. See the synchronous version for the details.
+    ///
+    /// The caller keeps the authentication context, so it can use the context again for later operations.
     public static func deleteAll(
         service: String,
         accountPrefix: String? = nil,
         accessGroup: String? = nil,
-        synchronization: SynchronizationFilter = .any
+        synchronization: SynchronizationFilter = .any,
+        authenticationContext: AuthenticationContext? = nil,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws {
+        let context = WaitingCallerValue(value: authenticationContext)
         try await performInBackground {
-            try performDeleteAll(service: service, accountPrefix: accountPrefix, accessGroup: accessGroup, synchronization: synchronization)
+            try performDeleteAll(
+                service: service,
+                accountPrefix: accountPrefix,
+                accessGroup: accessGroup,
+                synchronization: synchronization,
+                authenticationContext: context.value
+            )
         }
     }
 
     private mutating func performSave(protection: Protection?, authenticationContext: AuthenticationContext?) throws {
         try validate(protection: protection)
-        let contextAttributes = authenticationContext.queryAttributes
+        // Use one context for all the keychain operations of the save, so the person authenticates only once
+        let contextAttributes = authenticationContext.orNewContext.queryAttributes
         let protectionAttributes = try protection?.attributes() ?? [:]
 
         if let storedIdentity {
             let query = storedIdentity.query.merging(contextAttributes) { _, new in new }
             let attributes = attributesToUpdate(comparedWith: storedIdentity).merging(protectionAttributes) { _, new in new }
             if try SecItem.update(query, attributes: attributes) {
-                readStoredAttributes()
+                readStoredAttributes(contextAttributes: contextAttributes)
                 return
             }
             // The keychain does not contain the stored item any more, so add the item again
@@ -314,7 +362,7 @@ extension GenericPasswordItem {
             let query = identity.query.merging(contextAttributes) { _, new in new }
             let attributes = attributesToUpdate(comparedWith: nil).merging(protectionAttributes) { _, new in new }
             _ = try SecItem.update(query, attributes: attributes)
-            readStoredAttributes()
+            readStoredAttributes(contextAttributes: contextAttributes)
         }
     }
 
@@ -322,7 +370,8 @@ extension GenericPasswordItem {
         service: String,
         accountPrefix: String?,
         accessGroup: String?,
-        synchronization: SynchronizationFilter
+        synchronization: SynchronizationFilter,
+        authenticationContext: AuthenticationContext?
     ) throws {
         let query = query(service: service, account: nil, accessGroup: accessGroup, synchronization: synchronization)
         guard let accountPrefix else {
@@ -330,10 +379,10 @@ extension GenericPasswordItem {
             return
         }
 
-        // Read only the attributes, because the attributes of an item that requires authentication are readable without it
         var attributesQuery = query
         attributesQuery[kSecMatchLimit as String] = kSecMatchLimitAll
         attributesQuery[kSecReturnAttributes as String] = true
+        attributesQuery.merge(authenticationContext.searchAttributes) { _, new in new }
         for attributes in try matchingAttributes(attributesQuery) {
             let identity = ItemIdentity(attributes: attributes)
             if identity.account.hasPrefix(accountPrefix) {
@@ -438,9 +487,11 @@ extension GenericPasswordItem {
     }
 
     /// Reads the attributes that the keychain stores for the item, after a save.
+    ///
+    /// Give the context attributes of the save, so that the read does not ask the person to authenticate again.
     /// The save succeeded, so a failure of this read leaves the item as it is.
-    private mutating func readStoredAttributes() {
-        var query = identity.query
+    private mutating func readStoredAttributes(contextAttributes: [String: Any]) {
+        var query = identity.query.merging(contextAttributes) { _, new in new }
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
         if let attributes = (try? SecItem.copyMatching(query)) as? [String: Any] {

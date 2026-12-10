@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 import Testing
 import XKKeychain
@@ -385,6 +386,59 @@ final class GenericPasswordItemTests {
         #expect(try storedItemHasAccessControlConstraint(account: "Account"))
         #expect(item.accessibility == .whenUnlockedThisDeviceOnly)
         #expect(try find("Account")?.accessibility == .whenUnlockedThisDeviceOnly)
+    }
+
+    /// Returns true when the keychain contains the item. The check does not ask the person to authenticate:
+    /// the keychain returns `errSecInteractionNotAllowed` for an item that requires authentication.
+    private func storedItemExists(account: String) -> Bool {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecUseAuthenticationContext as String: context
+        ]
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    @Test func findAllWithoutContextDoesNotIncludeItemThatRequiresAuthentication() throws {
+        try savedItem(account: "Open", secret: "Open secret")
+        var item = GenericPasswordItem(service: service, account: "Protected")
+        item.secret.string = "Protected secret"
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        let accounts = try GenericPasswordItem.findAll(service: service).map(\.account)
+        #if targetEnvironment(simulator)
+        #expect(accounts == ["Open", "Protected"])
+        #else
+        #expect(accounts == ["Open"])
+        #endif
+    }
+
+    @Test func deleteAllWithAccountPrefixWithoutContextDoesNotIncludeItemThatRequiresAuthentication() throws {
+        try savedItem(account: "Test Open")
+        var item = GenericPasswordItem(service: service, account: "Test Protected")
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        try GenericPasswordItem.deleteAll(service: service, accountPrefix: "Test")
+
+        #expect(!storedItemExists(account: "Test Open"))
+        #if targetEnvironment(simulator)
+        #expect(!storedItemExists(account: "Test Protected"))
+        #else
+        #expect(storedItemExists(account: "Test Protected"))
+        #endif
+    }
+
+    @Test func deleteAllWithoutAccountPrefixIncludesItemThatRequiresAuthentication() throws {
+        var item = GenericPasswordItem(service: service, account: "Protected")
+        try item.save(protection: Protection(authentication: .userPresence))
+
+        try GenericPasswordItem.deleteAll(service: service)
+
+        #expect(!storedItemExists(account: "Protected"))
     }
 
     @Test func saveWithoutProtectionKeepsTheAuthenticationOfAFoundItem() throws {

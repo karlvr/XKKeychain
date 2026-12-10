@@ -70,4 +70,23 @@ extension Optional where Wrapped == AuthenticationContext {
         #endif
         return [:]
     }
+
+    /// The query attributes for a search of several items.
+    ///
+    /// With a context, the search uses it, and the system asks the person to authenticate when a matching item requires it.
+    /// Without a context, the search skips the items that require authentication, so the system does not ask the person.
+    var searchAttributes: [String: Any] {
+        self == nil ? [kSecUseAuthenticationUI as String: kSecUseAuthenticationUISkip] : queryAttributes
+    }
+
+    /// This context, or a new context when this is nil.
+    ///
+    /// Use this for an operation that makes several keychain calls, so that the person authenticates only once.
+    var orNewContext: AuthenticationContext? {
+        #if canImport(LocalAuthentication)
+        return self ?? LAContext()
+        #else
+        return nil
+        #endif
+    }
 }
